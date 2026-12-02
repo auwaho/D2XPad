@@ -27,7 +27,7 @@ public partial class App : Application
     private const string OutputOff = "D2XPad · Xbox output off";
     private const string OutputOn = "D2XPad · Xbox output on";
 
-    protected override void OnStartup(StartupEventArgs e)
+    protected override async void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
         try
@@ -48,6 +48,8 @@ public partial class App : Application
             window = new MainWindow { Icon = BitmapFrame.Create(iconUri) };
             MainWindow = window;
             window.Closing += WindowClosing;
+            await window.RecoverControllerVisibilityAsync();
+            if (closing) return;
             iconStream = GetResourceStream(iconUri).Stream;
             trayIcon = new Icon(iconStream, Forms.SystemInformation.SmallIconSize);
             stoppedIconStream = GetResourceStream(stoppedIconUri).Stream;

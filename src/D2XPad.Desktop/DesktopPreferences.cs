@@ -7,7 +7,8 @@ internal sealed class DesktopPreferences
 {
     private sealed record Settings(string? Profile = null, bool StartMinimized = false,
         string? DevicePath = null, string? LayoutId = null, Dictionary<string, string>? ProfilesByLayout = null,
-        Dictionary<string, bool>? VibrationByLayout = null, bool StartAutomatically = false, string? ContainerId = null);
+        Dictionary<string, bool>? VibrationByLayout = null, bool StartAutomatically = false, string? ContainerId = null,
+        Dictionary<string, bool>? HidHideByLayout = null);
 
     private readonly string path = Path.GetFullPath(Environment.GetEnvironmentVariable("D2XPAD_DESKTOP_SETTINGS") ??
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "D2XPad", "desktop.json"));
@@ -18,6 +19,17 @@ internal sealed class DesktopPreferences
     public string? DevicePath => Current.DevicePath;
     public string? LayoutId => Current.LayoutId;
     public string? ContainerId => Current.ContainerId;
+
+    public bool HidePhysicalControllerEnabled(string layoutId) =>
+        Current.HidHideByLayout?.GetValueOrDefault(layoutId, false) ?? false;
+
+    public void SaveHidePhysicalController(string layoutId, bool enabled)
+    {
+        if (HidePhysicalControllerEnabled(layoutId) == enabled) return;
+        var settings = Current;
+        var values = new Dictionary<string, bool>(settings.HidHideByLayout ?? []) { [layoutId] = enabled };
+        Save(settings with { HidHideByLayout = values });
+    }
 
     internal static bool SupportsVibration(string? layoutId) => layoutId == DeviceLayout.Bluetooth85HF.Id;
 

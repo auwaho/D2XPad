@@ -19,6 +19,7 @@ internal sealed class PhysicalSession
     public DeviceLayout Layout { get; }
     private readonly Action<LiveState> submit;
     private readonly Action resetForPowerTransition;
+    private readonly Action<string?>? hidingSourceChanged;
     private PadBindings bindings;
     private HidCollection? active;
     private PhysicalFrame? latest;
@@ -35,7 +36,7 @@ internal sealed class PhysicalSession
     private SuspendDetachEvidence? pendingDetach, lastSuspendDetach;
 
     public PhysicalSession(HidCollection selected, PadBindings bindings, Action<LiveState> submit,
-        Action resetForPowerTransition)
+        Action resetForPowerTransition, Action<string?>? hidingSourceChanged = null)
     {
         Layout = LayoutFor(selected) ?? throw new InvalidDataException("The selected HID collection has no supported layout.");
         if (bindings.Layout.Id != Layout.Id)
@@ -44,6 +45,7 @@ internal sealed class PhysicalSession
         this.bindings = BindToSelectedLayout(bindings);
         this.submit = submit;
         this.resetForPowerTransition = resetForPowerTransition;
+        this.hidingSourceChanged = hidingSourceChanged;
     }
 
     public PhysicalConnection Connection
@@ -89,6 +91,7 @@ internal sealed class PhysicalSession
         lock (gate)
         {
             if (ReferenceEquals(active, device)) return;
+            hidingSourceChanged?.Invoke(null);
             // Windows can remove the Bluetooth collection before delivering the suspend callback.
             if (active != null && device == null)
                 pendingDetach = new(DateTimeOffset.UtcNow, received, disconnects + 1, reconnects, generation + 1, state);
@@ -131,6 +134,7 @@ internal sealed class PhysicalSession
         lock (gate)
         {
             if (suspended == sleeping) return;
+            hidingSourceChanged?.Invoke(null);
             if (sleeping)
             {
                 lastSuspendedState = state;
@@ -157,6 +161,7 @@ internal sealed class PhysicalSession
     {
         lock (gate)
         {
+            hidingSourceChanged?.Invoke(null);
             active = null;
             pendingDetach = null;
             waitingForNeutral = true;
@@ -181,6 +186,7 @@ internal sealed class PhysicalSession
                 decoded = LiveState.Neutral;
             }
             Submit(decoded);
+            if (latest == null) hidingSourceChanged?.Invoke(device.Path);
             latest = new(Interlocked.Increment(ref received), extras, report);
         }
     }

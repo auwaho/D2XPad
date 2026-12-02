@@ -27,7 +27,8 @@ internal sealed record PadReading(ushort Buttons, ulong Extras, byte Lt, byte Rt
 internal sealed record EngineFrame(string SessionId, string Profile, int Slot, bool Connected,
     bool WaitingForNeutral, bool Suspended, long Received, PadReading? Physical, PadReading? Output,
     string? DevicePath = null, long ProfileRevision = 0, string? LayoutId = null,
-    bool VibrationEnabled = false, string? VibrationProblem = null);
+    bool VibrationEnabled = false, string? VibrationProblem = null,
+    bool HidHideEnabled = false, bool HidHideActive = false, string? HidHideProblem = null);
 
 internal sealed class EngineClient : IDisposable
 {
@@ -115,11 +116,11 @@ internal sealed class EngineClient : IDisposable
             status.Suspended, status.Received,
             status.Physical is { } native ? PadReading.FromPhysical(native, status.Extras) : null,
             output == null ? null : PadReading.FromXInput(output), status.DevicePath, status.ProfileRevision, status.LayoutId,
-            status.VibrationEnabled, status.VibrationProblem);
+            status.VibrationEnabled, status.VibrationProblem, status.HidHideEnabled, status.HidHideActive, status.HidHideProblem);
     }
 
     public async Task StartAsync(string profile, DeviceChoice? device, CancellationToken token, bool vibrationEnabled = false,
-        LiveOutputMode outputMode = LiveOutputMode.Auto)
+        LiveOutputMode outputMode = LiveOutputMode.Auto, bool hidePhysical = false)
     {
         token.ThrowIfCancellationRequested();
         if (await ReadAsync(token).ConfigureAwait(false) != null) return;
@@ -133,6 +134,7 @@ internal sealed class EngineClient : IDisposable
         start.ArgumentList.Add("--profile");
         start.ArgumentList.Add(profile);
         if (vibrationEnabled) start.ArgumentList.Add("--vibration");
+        if (hidePhysical) start.ArgumentList.Add("--hide-physical");
         if (outputMode != LiveOutputMode.Auto)
         {
             start.ArgumentList.Add("--output");

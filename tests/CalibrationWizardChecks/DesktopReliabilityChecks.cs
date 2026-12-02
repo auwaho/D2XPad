@@ -24,7 +24,9 @@ internal static class DesktopReliabilityChecks
         LockedPreferences(settings);
         MissingLayout(layouts);
         ChildExit();
+        HidHideInstallerVisibility();
         Console.WriteLine("Passed desktop session display with locked settings, removed layout and unexpected converter exit.");
+        Console.WriteLine("Passed opt-in HidHide setup action and suppression while conversion or a restart is pending.");
         TesterWhileReconnecting();
         Console.WriteLine("Passed connection and release guidance, independent physical and Xbox readings, and quiet extras.");
         TesterSourceAfterReconnect();
@@ -32,6 +34,8 @@ internal static class DesktopReliabilityChecks
         ConverterGeometry(DeviceLayout.Bluetooth85HF, hasExtras: true);
         ConverterGeometry(SaveSingleStickLayout(0xBE04, "Layout with no extras"), hasExtras: false);
         Console.WriteLine("Passed converter card alignment and anchored action at both viewport sizes with and without extras.");
+        ControllersGeometry();
+        Console.WriteLine("Passed aligned controller selection, equal stable detail cards, shared lock guidance and overflowing diagnostics.");
         SettingsGeometry();
         Console.WriteLine("Passed settings card alignment at both viewport sizes with short and wrapped service status.");
         SingleLineStatusBar();
@@ -107,6 +111,58 @@ internal static class DesktopReliabilityChecks
         calibration.AddNeutral([7, 128, 0]);
         calibration.BindAxis("LX", [7, 0, 0], [7, 0, 0], [7, 255, 0], [7, 255, 0]);
         return calibration.Save();
+    }
+
+    private static void HidHideInstallerVisibility()
+    {
+        var window = new MainWindow();
+        var preferences = (DesktopPreferences)typeof(MainWindow).GetField("preferences", PrivateInstance)!.GetValue(window)!;
+        var installation = typeof(MainWindow).GetField("hidHideInstallation", PrivateInstance)!;
+        var requiresRestart = typeof(MainWindow).GetField("hidHideRestartRequired", PrivateInstance)!;
+        string layout = DeviceLayout.Bluetooth85HF.Id;
+        bool previous = preferences.HidePhysicalControllerEnabled(layout);
+        try
+        {
+            window.WorkspaceTabs.SelectedItem = window.ControllersTab;
+            typeof(MainWindow).GetMethod("RefreshControllerLibrary", PrivateInstance)!.Invoke(window, [layout]);
+            UpdateSession(window, null);
+            preferences.SaveHidePhysicalController(layout, false);
+            installation.SetValue(window, HidHideInstallation.Missing);
+            Draw(window);
+            Expect(window.HidePhysicalController.IsChecked == false && window.InstallHidHideButton.Visibility == Visibility.Collapsed,
+                "A missing driver must not offer installation until the selected controller opts in.");
+
+            preferences.SaveHidePhysicalController(layout, true);
+            Draw(window);
+            Expect(window.HidePhysicalController.IsChecked == true && window.InstallHidHideButton.Visibility == Visibility.Visible &&
+                window.InstallHidHideButton.IsEnabled,
+                "An opted-in controller must offer installation when HidHide is confirmed missing.");
+            foreach (var status in new[] { HidHideInstallation.Unknown, HidHideInstallation.Unavailable, HidHideInstallation.Ready })
+            {
+                installation.SetValue(window, status);
+                Draw(window);
+                Expect(window.InstallHidHideButton.Visibility == Visibility.Collapsed,
+                    "An installed, unavailable or unchecked driver must not trigger a new installation.");
+            }
+
+            installation.SetValue(window, HidHideInstallation.Missing);
+            UpdateSession(window, Session(DeviceLayout.Bluetooth85HF, "default") with { HidHideEnabled = true });
+            Draw(window);
+            Expect(!window.HidePhysicalController.IsEnabled && window.InstallHidHideButton.Visibility == Visibility.Collapsed,
+                "Active conversion must lock the hiding option and suppress driver installation.");
+
+            UpdateSession(window, null);
+            requiresRestart.SetValue(window, true);
+            Draw(window);
+            Expect(window.InstallHidHideButton.Visibility == Visibility.Collapsed &&
+                window.HidHideStatus.Text.Contains("restart Windows", StringComparison.OrdinalIgnoreCase),
+                "A completed setup waiting for a restart must not offer a second installation.");
+        }
+        finally
+        {
+            preferences.SaveHidePhysicalController(layout, previous);
+            window.Close();
+        }
     }
 
     private static void ChildExit()
@@ -292,6 +348,231 @@ internal static class DesktopReliabilityChecks
             }
         }
         finally { window.Close(); }
+    }
+
+    private static void ControllersGeometry()
+    {
+        var window = new MainWindow();
+        var preferences = (DesktopPreferences)typeof(MainWindow).GetField("preferences", PrivateInstance)!.GetValue(window)!;
+        var layout = DeviceLayout.Bluetooth85HF;
+        bool previous = preferences.HidePhysicalControllerEnabled(layout.Id);
+        try
+        {
+            const string path = "controllers-geometry-interface";
+            window.WorkspaceTabs.SelectedItem = window.ControllersTab;
+            typeof(MainWindow).GetMethod("RefreshControllerLibrary", PrivateInstance)!.Invoke(window, [layout.Id]);
+            DeviceChoice[] connectedDevices = [new(path, layout.ShortName, layout.Id, layout),
+                new(path + "-second", layout.ShortName + " 2", layout.Id, layout)];
+            SetDevices(window, connectedDevices);
+            UpdateSession(window, Session(layout, "default") with { DevicePath = path, HidHideEnabled = true });
+            Draw(window);
+            var root = (FrameworkElement)window.Content;
+            var details = (ScrollViewer)window.FindName("ControllerDetailsScroll");
+            var lockedNotice = (TextBlock)window.FindName("LockedControllerSettingsNotice");
+            var lockedIcon = (System.Windows.Shapes.Path)window.FindName("LockedControllerSettingsIcon");
+            var hidingHelp = (TextBlock)window.FindName("HidHideHelp");
+            Border[] cards = [
+                (Border)window.FindName("CalibrationCard"),
+                (Border)window.FindName("VibrationCard"),
+                window.HidHideCard
+            ];
+            var normal = new Size(1014, 552);
+            double[]? referenceHeights = null;
+
+            void Arrange(Size viewport)
+            {
+                root.Measure(viewport);
+                root.Arrange(new Rect(viewport));
+                root.UpdateLayout();
+            }
+            static Border CardFor(FrameworkElement child)
+            {
+                for (DependencyObject? item = child.Parent; item != null; item = LogicalTreeHelper.GetParent(item))
+                    if (item is Border border) return border;
+                throw new InvalidDataException($"The {child.Name} control has no controller card.");
+            }
+            static void HeaderAction(Button action)
+            {
+                var card = CardFor(action);
+                var origin = action.TranslatePoint(new Point(), card);
+                Near(origin.Y, card.Padding.Top + card.BorderThickness.Top,
+                    $"{action.Name} must stay at the top of its card.");
+                Near(origin.X + action.ActualWidth, card.ActualWidth - card.Padding.Right - card.BorderThickness.Right,
+                    $"{action.Name} must stay at the right edge of its card.");
+            }
+            void InputActionsBelowList()
+            {
+                var list = window.ControllerList;
+                var picker = window.ControllerInstancePicker;
+                var action = window.UseControllerButton;
+                Expect(picker.Visibility == Visibility.Visible && !details.IsAncestorOf(picker) && !details.IsAncestorOf(action),
+                    "Multiple controller instances and their input action must remain in the fixed selection column.");
+                double listBottom = list.TranslatePoint(new Point(0, list.ActualHeight), root).Y;
+                double pickerTop = picker.TranslatePoint(new Point(), root).Y;
+                double pickerBottom = pickerTop + picker.ActualHeight;
+                double actionTop = action.TranslatePoint(new Point(), root).Y;
+                Expect(pickerTop >= listBottom && actionTop >= pickerBottom,
+                    "The instance picker must follow the controller list, with Set as input below it.");
+            }
+            void EqualCards(string state, params Border[] visibleCards)
+            {
+                Expect(visibleCards.All(card => card.Visibility == Visibility.Visible && card.ActualWidth > 0 && card.ActualHeight > 0),
+                    $"Controller cards must have visible surfaces during {state}.");
+                foreach (var card in visibleCards.Skip(1))
+                {
+                    Near(card.ActualWidth, visibleCards[0].ActualWidth, $"Controller cards must have equal widths during {state}.");
+                    Near(card.ActualHeight, visibleCards[0].ActualHeight, $"Controller cards must have equal heights during {state}.");
+                }
+            }
+            void SidebarSurface()
+            {
+                var item = window.ControllerList.ItemContainerGenerator.ContainerFromItem(window.ControllerList.SelectedItem) as ListBoxItem;
+                Expect(item != null, "The selected controller must have a realized sidebar row.");
+                item!.ApplyTemplate();
+                var surface = item.Template.FindName("Row", item) as Border;
+                Expect(surface != null && surface.ActualWidth > 0, "The selected controller must have a visible row surface.");
+                double rowLeft = surface!.TranslatePoint(new Point(), root).X;
+                foreach (var action in new[] { window.CalibrateButton, window.UseControllerButton })
+                {
+                    Near(rowLeft, action.TranslatePoint(new Point(), root).X,
+                        $"The controller row must align with the left edge of {action.Name}.");
+                    Near(surface.ActualWidth, action.ActualWidth,
+                        $"The controller row must match the visible width of {action.Name}.");
+                }
+            }
+            void NormalCards(string state)
+            {
+                foreach (var viewport in new[] { new Size(1014, 564), normal })
+                {
+                    Arrange(viewport);
+                    Expect(details.ViewportHeight > 0 && details.ScrollableHeight <= 1 &&
+                        details.ComputedVerticalScrollBarVisibility == Visibility.Collapsed,
+                        $"Controller details must fit at {viewport.Height:F0} DIP during {state}. Viewport {details.ViewportHeight:F1}, extent {details.ExtentHeight:F1}.");
+                    EqualCards(state, cards);
+                    double[] heights = cards.Select(card => card.ActualHeight).ToArray();
+                    Expect(heights.All(height => height <= 116),
+                        $"Ordinary controller cards must remain compact during {state}. Heights: {string.Join(", ", heights)}.");
+                    referenceHeights ??= heights;
+                    for (int i = 0; i < cards.Length; i++)
+                        Near(heights[i], referenceHeights[i], $"{cards[i].Name} must keep its height during {state}.");
+                    Near(window.Height, 602, "Compact controller cards must preserve the 602 DIP window height.");
+                    Near(window.StatusBar.ActualHeight, 30, "Controller state changes must preserve the 30 DIP status bar.");
+                    Near(window.StatusBar.TranslatePoint(new Point(), root).Y, viewport.Height - 30,
+                        "Controller state changes must keep the status bar anchored to the viewport bottom.");
+                    Expect(hidingHelp.Visibility == Visibility.Visible &&
+                        hidingHelp.Text == "Prevents double input in games that detect both controllers.",
+                        $"Device-visibility benefit help must remain visible during {state}.");
+                }
+            }
+            void ControllerStatus(string expected)
+            {
+                var row = window.ControllerList.SelectedItem;
+                Expect(row != null && Equals(row.GetType().GetProperty("Status")?.GetValue(row),
+                    $"{layout.Transport} · {expected}"),
+                    $"The selected controller row must report {expected}.");
+            }
+
+            NormalCards("running conversion");
+            SidebarSurface();
+            ControllerStatus("In use");
+            Expect(!details.IsAncestorOf(window.CalibrateButton) && !details.IsAncestorOf(window.ControllerList),
+                "The Add controller action and controller list must stay outside the details scroll area.");
+            Expect(window.UseControllerButton.Visibility == Visibility.Visible && !window.UseControllerButton.IsEnabled,
+                "Set as input must stay visible and disabled for an in-use controller.");
+            Expect(!window.ControllerInstancePicker.IsEnabled && !window.TestVibrationButton.IsEnabled &&
+                lockedNotice.Visibility == Visibility.Visible,
+                "An in-use controller must lock instance selection and motor testing with one shared warning.");
+            Expect(Equals(lockedNotice.Foreground, window.FindResource("SecondaryText")) &&
+                Equals(lockedIcon.Stroke, window.FindResource("Warning")),
+                "Locked-settings guidance must use secondary text with a distinct warning-colored icon.");
+            Expect(window.CalibrationHelp.Visibility == Visibility.Hidden &&
+                window.VibrationStatus.Visibility == Visibility.Hidden,
+                "Routine card help must reserve its space without repeating the shared conversion warning.");
+            InputActionsBelowList();
+            HeaderAction(window.TestVibrationButton);
+
+            UpdateSession(window, null);
+            preferences.SaveHidePhysicalController(layout.Id, false);
+            typeof(MainWindow).GetField("hidHideInstallation", PrivateInstance)!.SetValue(window, HidHideInstallation.Ready);
+            Draw(window);
+            NormalCards("stopped conversion with the driver ready");
+            ControllerStatus("Connected");
+            Expect(Equals(window.GameVibration.Content, "Enable vibration") &&
+                window.VibrationStatus.Visibility == Visibility.Hidden,
+                "Available vibration needs a concise action label without routine motor-test explanation.");
+            Expect(lockedNotice.Visibility == Visibility.Hidden && window.CalibrationHelp.Visibility == Visibility.Hidden,
+                "Stopped conversion must reserve the shared warning and empty calibration help slots.");
+            Expect(Equals(window.HidePhysicalController.Content, "Hide physical controller during conversion") &&
+                window.HidHideStatus.Visibility == Visibility.Hidden && window.HidHideStatus.Text.Length == 0,
+                "A ready visibility setting must retain its reserved empty diagnostic slot.");
+
+            window.ForgetButton.Visibility = Visibility.Visible;
+            NormalCards("a saved controller with its Forget action");
+            window.ForgetButton.Visibility = Visibility.Collapsed;
+
+            preferences.SaveHidePhysicalController(layout.Id, true);
+            typeof(MainWindow).GetField("hidHideInstallation", PrivateInstance)!.SetValue(window, HidHideInstallation.Missing);
+            Draw(window);
+            NormalCards("stopped conversion with the driver missing");
+            Expect(window.UseControllerButton.Visibility == Visibility.Visible && window.UseControllerButton.IsEnabled,
+                "A stopped connected controller must retain its enabled Set as input action.");
+            Expect(window.ControllerInstancePicker.IsEnabled,
+                "A stopped connected controller must allow choosing its physical instance.");
+            InputActionsBelowList();
+            Expect(window.InstallHidHideButton.Visibility == Visibility.Visible,
+                "The missing-driver fixture must offer the requested installation action.");
+            Expect(window.HidHideStatus.Visibility == Visibility.Visible &&
+                window.HidHideStatus.Text == "Install HidHide to enable device hiding.",
+                "A missing driver must show an actionable diagnostic separately from permanent benefit help.");
+            HeaderAction(window.InstallHidHideButton);
+
+            typeof(MainWindow).GetField("hidHideInstallation", PrivateInstance)!.SetValue(window, HidHideInstallation.Ready);
+            SetDevices(window, []);
+            Draw(window);
+            NormalCards("a disconnected controller");
+            ControllerStatus("Disconnected");
+            Expect(lockedNotice.Visibility == Visibility.Hidden && window.CalibrationHelp.Visibility == Visibility.Visible &&
+                window.VibrationStatus.Visibility == Visibility.Visible && window.HidHideStatus.Visibility == Visibility.Hidden,
+                "A disconnected controller must show connection guidance in the reserved card slots.");
+            Expect(!window.UseControllerButton.IsEnabled && !window.TestVibrationButton.IsEnabled,
+                "Disconnected controllers must disable input selection and motor testing.");
+
+            SetDevices(window, connectedDevices);
+            Draw(window);
+            window.HidHideStatus.Text = string.Join("\n", Enumerable.Repeat("The selected controller needs attention.", 18));
+            window.HidHideStatus.Visibility = Visibility.Visible;
+            Arrange(new Size(812, 472));
+            EqualCards("wrapped diagnostics", cards);
+            Expect(details.ScrollableHeight > 0 && details.ComputedVerticalScrollBarVisibility == Visibility.Visible,
+                "Long controller messages must remain reachable through details scrolling.");
+            Point addBefore = window.CalibrateButton.TranslatePoint(new Point(), root);
+            Point listBefore = window.ControllerList.TranslatePoint(new Point(), root);
+            Point pickerBefore = window.ControllerInstancePicker.TranslatePoint(new Point(), root);
+            Point actionBefore = window.UseControllerButton.TranslatePoint(new Point(), root);
+            details.ScrollToEnd();
+            root.UpdateLayout();
+            Expect(details.VerticalOffset > 0, "Overflowing controller details must actually scroll.");
+            Near(window.CalibrateButton.TranslatePoint(new Point(), root).Y, addBefore.Y,
+                "Scrolling controller details must keep Add controller fixed.");
+            Near(window.ControllerList.TranslatePoint(new Point(), root).Y, listBefore.Y,
+                "Scrolling controller details must keep the device list fixed.");
+            Near(window.ControllerInstancePicker.TranslatePoint(new Point(), root).Y, pickerBefore.Y,
+                "Scrolling controller details must keep instance selection fixed.");
+            Near(window.UseControllerButton.TranslatePoint(new Point(), root).Y, actionBefore.Y,
+                "Scrolling controller details must keep Set as input fixed.");
+
+            window.HidHideCard.Visibility = Visibility.Collapsed;
+            details.ScrollToTop();
+            Arrange(normal);
+            EqualCards("a collapsed device-visibility card", cards[0], cards[1]);
+            Expect(details.ScrollableHeight <= 1,
+                "A collapsed device-visibility card must leave the remaining equal cards fitting in the details viewport.");
+        }
+        finally
+        {
+            preferences.SaveHidePhysicalController(layout.Id, previous);
+            window.Close();
+        }
     }
 
     private static void SettingsGeometry()

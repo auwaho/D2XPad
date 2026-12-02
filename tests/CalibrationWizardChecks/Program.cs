@@ -38,6 +38,8 @@ internal static class Program
             string settings = Path.Combine(dir, "desktop.json");
             Environment.SetEnvironmentVariable("D2XPAD_DESKTOP_SETTINGS", settings);
             CheckPreferences(settings);
+            HidHideChecks.Run(dir);
+            HidHideLifecycleChecks.RunAsync().GetAwaiter().GetResult();
             Run();
             AssignmentDraftChecks.Run();
             ProfileEditorChecks.Run(dir);

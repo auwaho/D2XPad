@@ -33,6 +33,14 @@ When **Start conversion automatically** is enabled, the desktop waits for the sa
 
 A compatible profile switch resets Xbox output to neutral on the existing slot. Disconnect and Windows suspend also neutralize output. Once the same physical device is available and its inputs return to rest, the session can resume on the existing virtual controller. The release gate checks filtered stick displacement when the outer threshold can amplify small physical offsets. Stopping conversion releases that controller.
 
+## Physical device visibility
+
+Optional HidHide integration runs in the standard-user converter. After a valid physical input report, it resolves the selected Raw Input interface to its exact HID device instance. It grants the input readers access before hiding that instance. HidHide operations run outside the input path. Detach and suspend release the current rule. Reconnection qualifies again after a valid report, including when Windows reuses the same instance path. The virtual Xbox remains owned by the active conversion session.
+
+A separate recovery process watches the converter and rolls back its changes after unexpected termination. A journal written before changing the driver also allows recovery on the next launch. D2XPad leaves existing device and application rules in place. If HidHide is inactive with rules for other devices, or its application list uses inverse mode, conversion can continue with the physical controller visible. [HidHide control API](https://docs.nefarius.at/projects/HidHide/API-Documentation/)
+
+The portable ZIP contains the integration. **Install HidHide** downloads a pinned official x64 installer and checks its SHA-256 and Authenticode signature before launching Windows setup. Driver installation is separate from the optional D2XPad Conversion Service. [HidHide release](https://github.com/nefarius/HidHide/releases/tag/v1.5.230.0)
+
 ## Vibration
 
 The HIDMaestro host forwards supported left and right motor effects through a separate feedback channel. A physical output worker converts those effects to the verified Bluetooth 85HF HID report. The worker clears the active effect when vibration is disabled, the controller detaches, Windows suspends or conversion stops. Trigger motors and other physical transports need their own supported feedback route.
@@ -45,7 +53,9 @@ The Bluetooth 85HF layout and its presets ship with the app. Saved profiles live
 
 ## Build from source
 
-On Windows x64 with the .NET 10 SDK, run `.\scripts\Build-Desktop.ps1` in PowerShell from the repository root. The build verifies the bundled HIDMaestro dependency and publishes the desktop package to `artifacts/Desktop`. [.NET 10 SDK](https://dotnet.microsoft.com/en-us/download/dotnet/10.0)
+Open [`D2XPad.sln`](../D2XPad.sln) in Visual Studio and select `D2XPad.Desktop` as the startup project. On a fresh checkout, run `.\scripts\Build-SeriesProbe.ps1 -SdkOnly` in PowerShell to prepare the pinned HIDMaestro SDK. The solution can also be built with `dotnet build D2XPad.sln` on Windows x64 with the .NET 10 SDK.
+
+Run `.\scripts\Build-Desktop.ps1` from the repository root to publish the complete desktop package, including the service installer, to `artifacts/Desktop`. [.NET 10 SDK](https://dotnet.microsoft.com/en-us/download/dotnet/10.0)
 
 Release builds use the tag as the version source. Pushing a tag such as `v1.2.3` for a commit on `main` builds `D2XPad-v1.2.3-win-x64.zip` and its SHA-256 checksum. The desktop, converter and service setup executables report product version `1.2.3` and file version `1.2.3.0`. Prerelease suffixes appear in the ZIP name and product version.
 

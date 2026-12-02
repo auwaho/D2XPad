@@ -6,7 +6,7 @@ D2XPad runs on Windows x64 and requires the .NET 10 Desktop Runtime. Extract the
 
 1. Connect your controller over USB or pair it in Windows Bluetooth settings. On **Converter**, the **Device** card shows the selected physical input. For a controller without a saved or built-in layout, complete **Controllers → Add controller** first.
 2. Choose a profile and select **Start conversion**. In the input tester, use **Physical input** to check the controls before mapping and **Xbox output** to check the virtual Xbox Series X|S. Press and release a button or move a stick to get the first physical reading.
-3. In the game, use the virtual Xbox controller. If the game sees both devices or responds twice, select the virtual controller in the game and check for another remapper acting on the physical controller.
+3. In the game, use the virtual Xbox controller. If the game sees both devices or responds twice, select the virtual controller in the game or [hide the physical controller](#hide-the-physical-controller).
 
 You can switch compatible profiles while conversion is running. Release held controls after the switch. If the controller disconnects, leave conversion running and reconnect the same device. Release the controls to resume input on the existing virtual controller.
 
@@ -33,6 +33,14 @@ Select a controller and profile, install the conversion service, and enable **Se
 D2XPad waits for the selected controller and uses its last profile. The **Waiting for controller** status appears while the device is offline. The virtual Xbox is created when that controller connects. Automatic startup uses the installed service, so it never opens a Windows approval prompt.
 
 **Stop conversion** cancels the wait or releases an active virtual Xbox for this app launch. Use **Start conversion** to resume, even if the saved controller is still offline. **Exit D2XPad** also cancels the wait and releases the virtual controller. If the physical controller disconnects during an active conversion, D2XPad keeps the Xbox on the same slot in a neutral state until the controller returns.
+
+## Hide the physical controller
+
+With conversion stopped, select the controller in **Controllers** and enable **Hide physical controller during conversion**. This option is off by default. If HidHide is missing, choose **Install HidHide**. The official installer is downloaded on request. Windows asks for administrator approval, and setup may require a reconnection or restart.
+
+Start conversion and press and release a control to send a physical report. D2XPad hides the selected physical HID device while it reads that controller. **Stop conversion**, disconnecting and exiting release the session's rule. If the controller reconnects during conversion, D2XPad hides it again after input resumes. A recovery process releases the rule if the converter crashes.
+
+Open the game after hiding takes effect. An already running game may need to be reopened. Some programs using Raw Input can still see the physical device. A gamepad hidden by a rule you created in HidHide remains subject to that rule. [HidHide troubleshooting](https://docs.nefarius.at/projects/HidHide/FAQ/#i-hid-my-device-but-the-application-can-still-see-it)
 
 ## Built-in 85HF profiles
 
@@ -69,11 +77,11 @@ For a shifted center or uneven travel, use **Controllers → Recalibrate** to me
 
 The built-in layout supports the 8BitDo Ultimate 3C+ Wireless in the Bluetooth mode identified by Windows as **85HF** (VID/PID `2DC8:2067`). Other controllers can be candidates for calibration when their USB or Bluetooth mode exposes a physical HID gamepad or joystick collection with one input report format. Unnumbered reports qualify. The 8BitDo Ultimate 2C is unverified and has no built-in layout.
 
-On a fresh install with an Ultimate 2C, **Controllers** lists the built-in **8BitDo 85HF** layout. It shows **Offline** when that controller is absent. The `default` and `southpaw-buttons` presets belong to the 85HF layout. Use **Add controller** to see whether the connected 2C is eligible for calibration. Saving a 2C layout adds a separate `<controller name> · default` profile for that layout. Vibration is currently available only on the Bluetooth 85HF.
+On a fresh install with an Ultimate 2C, **Controllers** lists the built-in **8BitDo 85HF** layout. It shows **Disconnected** when that controller is absent. The `default` and `southpaw-buttons` presets belong to the 85HF layout. Use **Add controller** to see whether the connected 2C is eligible for calibration. Saving a 2C layout adds a separate `<controller name> · default` profile for that layout. Vibration is currently available only on the Bluetooth 85HF.
 
 1. Connect the controller in the mode you intend to use and open **Controllers → Add controller**.
 2. Record two resting samples, then follow the prompts for the standard controls. The wizard steps through sticks, triggers, D-pad and buttons, including Guide. You can continue straight to **Test layout** or add only the extra buttons you want to map. For each independently reported extra you want to add, enter a unique name of up to six uppercase English letters or digits, select **Add button** and follow the prompts.
-3. Select **Test layout** and check sticks, D-pad, buttons and both triggers. Select **Save layout** when the measurements look right. With conversion stopped, use **Set as input** in **Controllers** to switch to a connected saved controller.
+3. Select **Test layout** and check sticks, D-pad, buttons and both triggers. Select **Save layout** when the measurements look right. With conversion stopped, select the saved controller in **Controllers** and choose **Set as input** below the list. If multiple devices share the selected layout, choose the connected device from the picker above the button.
 
 The wizard can skip a missing control. Calibrated standard controls start with their corresponding Xbox actions. Named extras start unassigned and are available in every profile for that layout. Controls split across collections or report IDs cannot be combined. An extra button that the controller firmware reports as a copy of a standard button shares that button's mapping.
 
@@ -83,7 +91,7 @@ With conversion stopped, use **Recalibrate** to update a saved layout. **Forget 
 
 ## Vibration
 
-The current vibration output targets the verified Bluetooth 85HF. **Controllers → Vibration enabled** forwards the left and right grip motor commands and is enabled by default for that layout. To check the physical motors independently, stop conversion and select **Test vibration**.
+The current vibration output targets the verified Bluetooth 85HF. **Controllers → Enable vibration** forwards the left and right grip motor commands and is enabled by default for that layout. To check the physical motors independently, stop conversion and select **Test vibration**.
 
 ## Back up profiles and layouts
 

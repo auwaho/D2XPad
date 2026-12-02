@@ -19,12 +19,14 @@ internal static class Program
             if (args is ["--driver-host", var session]) return await LiveOutput.RunHostAsync(session);
             if (args is ["--driver-host", var feedbackSession, "--rumble"])
                 return await LiveOutput.RunHostAsync(feedbackSession, enableRumble: true);
+            if (args is ["--hidhide-guard", var ownerPid, var leaseId])
+                return await HidHideLease.RunGuardAsync(ownerPid, leaseId);
             if (args.FirstOrDefault() == "rumble-probe") return await RumbleProbe.RunAsync(args[1..]);
             if (args is ["--help"] or ["-h"])
             {
                 Console.WriteLine("""
                     D2XPad · DirectInput to XInput Converter
-                    D2XPad.Live [play] [--profile NAME-OR-FILE | --bindings FILE] [--device N | --device-path PATH] [--vibration] [--output auto|portable|service]
+                    D2XPad.Live [play] [--profile NAME-OR-FILE | --bindings FILE] [--device N | --device-path PATH] [--vibration] [--hide-physical] [--output auto|portable|service]
                     D2XPad.Live check [--profile NAME-OR-FILE | --bindings FILE] [--device N] [--resume PRIOR-LIVE-REPORT] [--keep-playing] [--output auto|portable|service]
                     D2XPad.Live check-capture FILE
                     D2XPad.Live profiles
@@ -93,6 +95,9 @@ internal static class Program
                         Console.WriteLine($"Nonzero motor writes completed: {status.VibrationEffects}.");
                         if (status.VibrationProblem is { } problem) Console.WriteLine(problem);
                     }
+                    if (status.HidHideEnabled) Console.WriteLine(status.HidHideActive
+                        ? "Physical controller hiding is active." : "Physical controller hiding is not active.");
+                    if (status.HidHideProblem is { } hideProblem) Console.WriteLine(hideProblem);
                 }
                 return 0;
             }
@@ -120,6 +125,7 @@ internal static class Program
             bool desktop = false;
             bool keepPlaying = false;
             bool vibration = false;
+            bool hidePhysical = false;
             LiveOutputMode? outputMode = null;
             if (command == "check-capture")
             {
@@ -144,6 +150,7 @@ internal static class Program
                         resume = Path.GetFullPath(args[++i]); break;
                     case "--keep-playing" when command == "check": keepPlaying = true; break;
                     case "--vibration" when command == "play": vibration = true; break;
+                    case "--hide-physical" when command == "play": hidePhysical = true; break;
                     case "--output" when outputMode == null && i + 1 < args.Length:
                         outputMode = args[++i] switch
                         {
@@ -180,6 +187,8 @@ internal static class Program
             VerificationLog? log = null;
             try
             {
+                string? recoveryProblem = command == "play" ? await HidHideLease.RecoverStaleAsync() : null;
+                if (recoveryProblem != null) Console.Error.WriteLine(recoveryProblem);
                 var physical = capture == null ? PhysicalFeed.Select(device, devicePath) : null;
                 var layout = physical == null ? DeviceLayout.Bluetooth85HF : PhysicalSession.LayoutFor(physical)
                     ?? throw new InvalidDataException("The selected HID collection has no supported layout.");
@@ -214,8 +223,10 @@ internal static class Program
                     if (log != null) { log.Slot = slot; log.Save(); }
                     if (command == "play")
                     {
-                        using var feed = new PhysicalFeed(physical!, map, output, vibration);
-                        await PlayAsync(feed, output, slot.Value, catalog, selection, stop.Token);
+                        var hiding = hidePhysical || recoveryProblem != null ? new PhysicalDeviceHiding(hidePhysical, recoveryProblem) : null;
+                        using var feed = new PhysicalFeed(physical!, map, output, vibration,
+                            hiding is { CanApply: true } ? hiding.SourceChanged : null);
+                        await PlayAsync(feed, output, slot.Value, catalog, selection, stop.Token, hiding);
                     }
                     else
                     {
@@ -282,11 +293,13 @@ internal static class Program
     }
 
     internal static async Task PlayAsync(PhysicalFeed feed, LiveOutput output, int slot, ProfileCatalog catalog,
-        ProfileSelection selection, CancellationToken token)
+        ProfileSelection selection, CancellationToken token, PhysicalDeviceHiding? hiding = null)
     {
-        await using var controls = new SessionControl(feed, slot, catalog, selection, output.OutputMode);
+        await using var controls = new SessionControl(feed, slot, catalog, selection, output.OutputMode, hiding);
         Console.WriteLine($"Live {feed.Layout.Transport} input is active with profile {selection.Selector}. Use switch NAME to change profiles or stop to exit.");
-        var running = Task.WhenAny(feed.Failure, output.Completion, controls.Completion, Task.Delay(Timeout.Infinite, token));
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var watcher = hiding is { CanApply: true } ? hiding.WatchAsync(lifetime.Token) : null;
+        var running = Task.WhenAny(feed.Failure, output.Completion, controls.Completion, watcher ?? Task.Delay(Timeout.Infinite, token));
         try
         {
             while (feed.Received == 0 && !running.IsCompleted)
@@ -294,6 +307,15 @@ internal static class Program
             if (feed.Received != 0) Console.WriteLine("First physical controller report received.");
             await await running;
         }
-        finally { Console.WriteLine($"Physical reports: {feed.Received}. Unrecognized reports: {feed.Unexpected}."); }
+        finally
+        {
+            await lifetime.CancelAsync();
+            if (watcher != null)
+            {
+                try { await watcher; }
+                catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+            }
+            Console.WriteLine($"Physical reports: {feed.Received}. Unrecognized reports: {feed.Unexpected}.");
+        }
     }
 }

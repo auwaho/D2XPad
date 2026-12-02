@@ -1,5 +1,8 @@
+using System.ComponentModel;
+using System.Net.Http;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media;
 using D2XPad.Live;
 
 namespace D2XPad.Desktop;
@@ -15,6 +18,9 @@ public partial class MainWindow
     private ControllerRow[] controllerRows = [];
     private DeviceChoice[] controllerInstances = [];
     private bool updatingControllers, syncingWindowsStartup;
+    private HidHideInstallation hidHideInstallation;
+    private long nextHidHideCheck;
+    private bool hidHideRestartRequired;
     private ControllerEntry? SelectedController => (ControllerList.SelectedItem as ControllerRow)?.Entry;
     private DeviceChoice? SelectedInstance => ControllerInstancePicker.SelectedItem as DeviceChoice;
     private bool LibraryEditable => statusKnown && frame == null && !busy && !exiting && !calibrating;
@@ -48,7 +54,7 @@ public partial class MainWindow
         {
             string state = entry.IsArchived ? "Archived"
                 : frame?.LayoutId == entry.Layout.Id && frame.Connected ? "In use"
-                : devices.Any(d => d.LayoutId == entry.Layout.Id) ? "Connected" : "Offline";
+                : devices.Any(d => d.LayoutId == entry.Layout.Id) ? "Connected" : "Disconnected";
             return new ControllerRow(entry, $"{entry.Layout.Transport} · {state}");
         }).ToArray();
         updatingControllers = true;
@@ -73,6 +79,7 @@ public partial class MainWindow
 
     private void UpdateControllerDetails()
     {
+        LockedControllerSettingsNotice.Visibility = frame == null ? Visibility.Hidden : Visibility.Visible;
         var entry = SelectedController;
         var deviceLayout = entry?.Layout;
         var instances = entry is { IsArchived: false }
@@ -108,12 +115,11 @@ public partial class MainWindow
         ForgetButton.Visibility = entry is { IsBuiltIn: false, IsArchived: false } ? Visibility.Visible : Visibility.Collapsed;
         ForgetButton.IsEnabled = LibraryEditable;
         CalibrationHelp.Text = entry == null ? "Choose a saved controller or add one."
-            : frame != null ? "Stop conversion to change the controller or calibration."
             : !statusKnown ? "Checking converter status…"
             : entry.IsArchived ? "Restore this controller to use its saved profiles."
-            : instances.Length == 0 ? "Connect this controller to recalibrate."
-            : entry.IsBuiltIn ? "You can adjust the sticks and triggers and restore the built-in calibration at any time." : "";
-        CalibrationHelp.Visibility = CalibrationHelp.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+            : frame == null && instances.Length == 0 ? "Connect this controller to recalibrate."
+            : "";
+        CalibrationHelp.Visibility = CalibrationHelp.Text.Length == 0 ? Visibility.Hidden : Visibility.Visible;
         bool supported = entry is { IsArchived: false } && DesktopPreferences.SupportsVibration(deviceLayout?.Id);
         var active = supported && frame?.LayoutId == deviceLayout!.Id ? frame : null;
         bool enabled = supported && (active?.VibrationEnabled ?? preferences.VibrationEnabled(deviceLayout!.Id));
@@ -122,11 +128,122 @@ public partial class MainWindow
         GameVibration.IsChecked = enabled;
         VibrationStatus.Text = !supported ? "Vibration is unavailable for this controller and connection."
             : active?.VibrationProblem is { Length: > 0 } problem ? problem
-            : active != null ? "Stop conversion to run a motor test."
+            : active != null ? ""
             : instances.Length == 0 ? "Connect this controller to test vibration."
             : frame != null ? "This setting applies when you start conversion with this controller."
-            : "Send a short motor test.";
+            : "";
+        VibrationStatus.Visibility = VibrationStatus.Text.Length == 0 ? Visibility.Hidden : Visibility.Visible;
         TestVibrationButton.IsEnabled = supported && LibraryEditable && instances.Length > 0;
+        UpdateHidHideControls(entry);
+    }
+
+    private void UpdateHidHideControls(ControllerEntry? entry)
+    {
+        HidHideCard.Visibility = entry is { IsArchived: false } ? Visibility.Visible : Visibility.Collapsed;
+        InstallHidHideButton.Visibility = Visibility.Collapsed;
+        if (entry is not { IsArchived: false }) return;
+
+        string id = entry.Layout.Id;
+        var active = frame?.LayoutId == id ? frame : null;
+        bool enabled = active?.HidHideEnabled ?? preferences.HidePhysicalControllerEnabled(id);
+        HidePhysicalController.IsEnabled = LibraryEditable;
+        HidePhysicalController.IsChecked = enabled;
+        InstallHidHideButton.IsEnabled = LibraryEditable;
+        if (enabled && frame == null && !hidHideRestartRequired && hidHideInstallation == HidHideInstallation.Missing)
+            InstallHidHideButton.Visibility = Visibility.Visible;
+
+        HidHideStatus.Text = active switch
+        {
+            { HidHideProblem: { Length: > 0 } problem } => problem,
+            { HidHideActive: true } => "The selected physical controller is hidden.",
+            { HidHideEnabled: true, Suspended: true } => "Hiding resumes after Windows wakes and input returns.",
+            { HidHideEnabled: true, Connected: false } => "Waiting for this controller to reconnect.",
+            { HidHideEnabled: true } => "Waiting for the first physical report before hiding.",
+            _ when frame != null || !enabled => "",
+            _ when hidHideRestartRequired => "Reconnect the controller or restart Windows to finish HidHide setup.",
+            _ => hidHideInstallation switch
+            {
+                HidHideInstallation.Missing => "Install HidHide to enable device hiding.",
+                HidHideInstallation.Unavailable => "HidHide is installed but unavailable. Restart Windows if it was just installed.",
+                HidHideInstallation.Unknown when nextHidHideCheck != 0 => "Couldn't check the HidHide driver.",
+                HidHideInstallation.Unknown => "Checking HidHide…",
+                _ => ""
+            }
+        };
+        HidHideStatus.Visibility = HidHideStatus.Text.Length == 0 ? Visibility.Hidden : Visibility.Visible;
+        HidHideStatus.Foreground = (Brush)FindResource(active?.HidHideProblem is { Length: > 0 }
+            || enabled && hidHideRestartRequired ? "Warning" : "SecondaryText");
+    }
+
+    private void HidePhysicalControllerChanged(object sender, RoutedEventArgs e)
+    {
+        if (!initialized || !LibraryEditable || !HidePhysicalController.IsEnabled ||
+            SelectedController is not { IsArchived: false } entry) return;
+
+        bool enabled = HidePhysicalController.IsChecked == true;
+        if (enabled == preferences.HidePhysicalControllerEnabled(entry.Layout.Id)) return;
+        TrySavePreference(() => preferences.SaveHidePhysicalController(entry.Layout.Id, enabled));
+        nextHidHideCheck = 0;
+        UpdateHidHideControls(entry);
+    }
+
+    private async Task RefreshHidHideInstallationAsync(long now)
+    {
+        if (now < nextHidHideCheck || exiting || !statusKnown || frame != null ||
+            WorkspaceTabs.SelectedItem != ControllersTab || SelectedController is not { IsArchived: false } entry ||
+            !preferences.HidePhysicalControllerEnabled(entry.Layout.Id)) return;
+
+        hidHideInstallation = await Task.Run(HidHideSetup.Check);
+        nextHidHideCheck = now + 1800;
+    }
+
+    private async void InstallHidHide(object sender, RoutedEventArgs e)
+    {
+        if (!LibraryEditable || InstallHidHideButton.Visibility != Visibility.Visible) return;
+
+        await RunAction("Downloading and verifying HidHide…", "Couldn't install HidHide.", async () =>
+        {
+            using var reservation = EngineClient.ReserveStoppedConverter();
+            hidHideInstallation = await Task.Run(HidHideSetup.Check);
+            if (hidHideInstallation != HidHideInstallation.Missing) return;
+
+            using var attempt = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+            pendingSystemAction = attempt;
+            try
+            {
+                int result = await HidHideSetup.InstallAsync(attempt.Token,
+                    new Progress<string>(message => SetStatusContext(message)));
+                hidHideInstallation = await Task.Run(HidHideSetup.Check);
+                if (result is 3010 or 1641 || result == 0 && hidHideInstallation == HidHideInstallation.Unavailable)
+                {
+                    hidHideRestartRequired = true;
+                    ShowWarning("Reconnect the controller or restart Windows to finish HidHide setup.");
+                }
+                else if (result == 0 && hidHideInstallation == HidHideInstallation.Ready)
+                    ShowSuccess("HidHide installed. Reconnect your controller before conversion.");
+                else if (result is 1602 or 1223)
+                    ShowWarning("HidHide installation was canceled.");
+                else
+                    throw new InvalidOperationException($"HidHide setup returned exit code {result}. Driver status is {hidHideInstallation}.");
+            }
+            catch (Win32Exception ex) when (ex.NativeErrorCode == 1223)
+            {
+                ShowWarning("Windows approval was canceled. Select Install HidHide to retry.");
+            }
+            catch (InvalidDataException ex)
+            {
+                ShowError("HidHide installer verification failed. Try the download again.", ex.ToString());
+            }
+            catch (HttpRequestException ex)
+            {
+                ShowError("Couldn't download HidHide. Check your connection.", ex.ToString());
+            }
+            finally
+            {
+                pendingSystemAction = null;
+                nextHidHideCheck = 0;
+            }
+        });
     }
 
     private async void GameVibrationChanged(object sender, RoutedEventArgs e)

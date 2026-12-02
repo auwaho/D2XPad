@@ -48,15 +48,16 @@ internal sealed class PhysicalFeed : IDisposable
         throw new ArgumentException("Use list, then choose one matching controller collection with --device N.");
     }
 
-    public PhysicalFeed(HidCollection device, PadBindings bindings, LiveOutput output, bool vibrationEnabled = false)
+    public PhysicalFeed(HidCollection device, PadBindings bindings, LiveOutput output, bool vibrationEnabled = false,
+        Action<string?>? hidingSourceChanged = null)
     {
         this.output = output;
 #if D2XPAD_LATENCY_PROBE
         latencyProbe = PhysicalLatencyProbe.Start(bindings.Layout.Id);
-        session = new(device, bindings, SubmitMeasured, output.ResetForPowerTransition);
+        session = new(device, bindings, SubmitMeasured, output.ResetForPowerTransition, hidingSourceChanged);
         Action<HidCollection, byte[]> receive = ReceiveMeasured;
 #else
-        session = new(device, bindings, output.Submit, output.ResetForPowerTransition);
+        session = new(device, bindings, output.Submit, output.ResetForPowerTransition, hidingSourceChanged);
         Action<HidCollection, byte[]> receive = session.Report;
 #endif
         if (RumbleSurvey.Supports(device))

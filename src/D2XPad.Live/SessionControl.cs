@@ -26,7 +26,8 @@ internal sealed record SessionStatus(string SessionId, int Slot, string Profile,
     LiveState? LastSuspendedState, DateTimeOffset? LastSuspendUtc, DateTimeOffset? LastResumeUtc,
     long ReceivedAtResume, SuspendDetachEvidence? LastSuspendDetach, LiveState? Physical = null, string? DevicePath = null,
     int ProcessId = 0, long ProfileRevision = 0, string? LayoutId = null,
-    bool VibrationEnabled = false, string? VibrationProblem = null, long VibrationEffects = 0, string? OutputMode = null);
+    bool VibrationEnabled = false, string? VibrationProblem = null, long VibrationEffects = 0, string? OutputMode = null,
+    bool HidHideEnabled = false, bool HidHideActive = false, string? HidHideProblem = null);
 
 // This pipe belongs to the standard-user converter. The elevated driver host accepts only gamepad states.
 internal sealed class SessionControl : IAsyncDisposable
@@ -41,6 +42,7 @@ internal sealed class SessionControl : IAsyncDisposable
     private readonly ProfileCatalog catalog;
     private readonly int slot;
     private readonly string outputMode;
+    private readonly PhysicalDeviceHiding? hiding;
     private ProfileSelection active;
     private long profileRevision;
     public Task Completion { get; }
@@ -52,12 +54,14 @@ internal sealed class SessionControl : IAsyncDisposable
         return $"D2XPad.Control.{identity.User!.Value}.{process.SessionId}";
     }
 
-    public SessionControl(PhysicalFeed feed, int slot, ProfileCatalog catalog, ProfileSelection profile, string outputMode)
+    public SessionControl(PhysicalFeed feed, int slot, ProfileCatalog catalog, ProfileSelection profile, string outputMode,
+        PhysicalDeviceHiding? hiding = null)
     {
         this.feed = feed;
         this.slot = slot;
         this.catalog = catalog;
         this.outputMode = outputMode;
+        this.hiding = hiding;
         active = profile;
         Completion = ServeAsync(stop.Token);
     }
@@ -67,12 +71,14 @@ internal sealed class SessionControl : IAsyncDisposable
         var state = feed.Connection;
         LiveState? physical = state.Latest is { } latest && feed.Layout.TryDecodePhysical(latest.Raw, out var native, out _)
             ? native : null;
+        var visibility = hiding?.Status;
         return new(id, slot, active.Selector, state.Connected, state.WaitingForNeutral,
             state.Disconnects, state.Reconnects, state.LastDisconnectedState, state.State, state.Received,
             state.Generation, state.Latest?.Extras ?? ExtraButtons.None, state.Suspended, state.Suspends, state.Resumes,
             state.LastSuspendedState, state.LastSuspendUtc, state.LastResumeUtc, state.ReceivedAtResume, state.LastSuspendDetach,
             physical, state.DevicePath, Environment.ProcessId, profileRevision, feed.Layout.Id,
-            feed.VibrationEnabled, feed.VibrationProblem, feed.VibrationEffects, outputMode);
+            feed.VibrationEnabled, feed.VibrationProblem, feed.VibrationEffects, outputMode,
+            hiding?.Enabled == true, visibility?.Active == true, visibility?.Problem);
     }
 
     private void UseProfile(ProfileSelection next)

@@ -19,6 +19,7 @@ public partial class MainWindow : Window
     private readonly SemaphoreSlim sessionLock = new(1);
     private readonly CancellationTokenSource lifetime = new();
     private CancellationTokenSource? starting;
+    private CancellationTokenSource? pendingSystemAction;
     private readonly DispatcherTimer timer;
     private readonly DesktopPreferences preferences = new();
     private IReadOnlyList<DeviceChoice> devices = [];
@@ -66,6 +67,21 @@ public partial class MainWindow : Window
     }
 
     internal bool ShouldStartMinimized => preferences.StartMinimized;
+
+    internal async Task RecoverControllerVisibilityAsync()
+    {
+        EventWaitHandle reservation;
+        try { reservation = EngineClient.ReserveStoppedConverter(); }
+        catch (InvalidOperationException) { return; }
+        using (reservation)
+        {
+            try
+            {
+                if (await Task.Run(HidHideLease.RecoverStaleAsync) is { Length: > 0 } warning) ShowWarning(warning);
+            }
+            catch (Exception ex) { ShowError("Couldn't restore controller visibility.", ex.ToString()); }
+        }
+    }
 
     private void ResumeDisplay()
     {
@@ -161,6 +177,7 @@ public partial class MainWindow : Window
                 if (frame?.DevicePath == null || devices.Count == 0 || WorkspaceTabs.SelectedItem == ControllersTab)
                     SetDevices(await engine.DevicesAsync(lifetime.Token));
             }
+            await RefreshHidHideInstallationAsync(now);
             if (statusKnown) pollProblem = null;
             if (IsVisible && !exiting) Draw();
         }
@@ -381,14 +398,16 @@ public partial class MainWindow : Window
         DevicePicker.IsEnabled = !busy && !exiting && !running;
         CalibrateButton.IsEnabled = !busy && !exiting && !calibrating;
         bool reconnect = running && waitingForController && !suspended;
+        string? hidHideProblem = frame is { HidHideProblem: { Length: > 0 } problem } ? problem : null;
         string? guidance = automaticWaiting ? (RememberedAutomaticTarget == null
                 ? "Set a controller as input to start automatic conversion."
                 : automaticServiceDeadline != null ? "Waiting for the conversion service." : $"Waiting for your {shortName}.")
             : reconnect ? "Reconnect the controller to resume."
+            : hidHideProblem != null ? hidHideProblem
             : !running && statusKnown && devices.Count == 0 ? $"Connect your {layout.ShortName} via {layout.Transport}."
             : !running && devices.Count > 1 && device == null ? "Select a controller to start."
             : !running && device != null && device.LayoutId != layout.Id ? "Choose a profile for this controller." : null;
-        if (!busy) SetStatusContext(guidance, warning: reconnect);
+        if (!busy) SetStatusContext(guidance, warning: reconnect || hidHideProblem != null);
         var physical = connected && !suspended ? frame?.Physical ?? (preview != null ? engine.Preview : null) : null;
         if (profileEditor is { } editor)
             editor.UpdateStickPreview(deviceLayout?.Id == editor.LayoutId ? physical : null);
@@ -552,7 +571,11 @@ public partial class MainWindow : Window
     {
         using var attempt = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
         starting = attempt;
-        try { await engine.StartAsync(profile, device, attempt.Token, preferences.VibrationEnabled(device.LayoutId), outputMode); }
+        try
+        {
+            await engine.StartAsync(profile, device, attempt.Token, preferences.VibrationEnabled(device.LayoutId), outputMode,
+                preferences.HidePhysicalControllerEnabled(device.LayoutId));
+        }
         finally { starting = null; }
         TrySavePreference(() =>
         {
@@ -586,7 +609,7 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            ShowError(failure, ex.ToString());
+            ShowError(ex is HidHideRecoveryException ? "Couldn't restore controller visibility." : failure, ex.ToString());
             try { await ReadSession(); }
             catch { statusKnown = false; frame = null; }
             try { LoadProfiles(frame?.Profile ?? chosenProfile); }
@@ -607,6 +630,7 @@ public partial class MainWindow : Window
         CancelAutomaticConversion();
         timer.Stop();
         starting?.Cancel();
+        pendingSystemAction?.Cancel();
         await sessionLock.WaitAsync();
         try
         {

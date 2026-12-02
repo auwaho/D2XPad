@@ -215,22 +215,41 @@ internal sealed class RawInput : IDisposable
 
     internal static (string Transport, string? Container) Identify(string path)
     {
+        uint node = ResolveDeviceNode(path);
+        if (node == 0) return ("Unknown", null);
+
+        var key = new PropertyKey { Format = new("8c7ed206-3f8a-4827-b3ab-ae9e1faefc6c"), Id = 2 };
+        uint size = 16;
+        string? container = CM_Get_DevNode_PropertyW(node, ref key, out uint type, out var guid,
+            ref size, 0) == 0 && type == 13 && guid != Guid.Empty ? guid.ToString("D") : null;
+        return (ClassifyTransport(AncestorIds(node)), container);
+    }
+
+    internal static string? PhysicalDeviceInstanceId(string path)
+    {
+        uint node = ResolveDeviceNode(path);
+        if (node == 0) return null;
+
+        var id = new StringBuilder(512);
+        if (CM_Get_Device_IDW(node, id, id.Capacity, 0) != 0) return null;
+        string instance = id.ToString();
+        // A filter rule must target this HID node, never a parent or all devices with the same VID/PID.
+        return instance.StartsWith(@"HID\", StringComparison.OrdinalIgnoreCase) &&
+            ClassifyTransport(AncestorIds(node)) is "Bluetooth" or "USB" ? instance : null;
+    }
+
+    private static uint ResolveDeviceNode(string path)
+    {
         nint set = SetupDiCreateDeviceInfoList(0, 0);
-        if (set == -1) return ("Unknown", null);
+        if (set == -1) return 0;
         try
         {
             var iface = new DeviceInterface { Size = (uint)Marshal.SizeOf<DeviceInterface>() };
-            if (!SetupDiOpenDeviceInterfaceW(set, path, 0, ref iface)) return ("Unknown", null);
+            if (!SetupDiOpenDeviceInterfaceW(set, path, 0, ref iface)) return 0;
             var item = new DeviceInstance { Size = (uint)Marshal.SizeOf<DeviceInstance>() };
             // The size query also fills SP_DEVINFO_DATA; ERROR_INSUFFICIENT_BUFFER is expected.
             SetupDiGetDeviceInterfaceDetailW(set, ref iface, 0, 0, out uint needed, ref item);
-            if (needed == 0 || item.DevInst == 0) return ("Unknown", null);
-
-            var key = new PropertyKey { Format = new("8c7ed206-3f8a-4827-b3ab-ae9e1faefc6c"), Id = 2 };
-            uint size = 16;
-            string? container = CM_Get_DevNode_PropertyW(item.DevInst, ref key, out uint type, out var guid,
-                ref size, 0) == 0 && type == 13 && guid != Guid.Empty ? guid.ToString("D") : null;
-            return (ClassifyTransport(AncestorIds(item.DevInst)), container);
+            return needed == 0 ? 0 : item.DevInst;
         }
         finally { SetupDiDestroyDeviceInfoList(set); }
     }
